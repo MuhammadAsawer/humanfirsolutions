@@ -5283,7 +5283,13 @@ function saveParty(){
       // hai. Pehle yahan dobara daali jati thin — doosri dafa pushJournal
       // rok deta tha aur screen par ghalat sa paigham aa jata tha, halanke
       // hisaab theek darj ho chuka hota tha.
-      addPartyOpeningBalance(c, own, { name, kind:PT.kind, amount:bal });
+      const r = addPartyOpeningBalance(c, own, { name, kind:PT.kind, amount:bal });
+      // In linon ko apni pehchan do aur cloud ki qatar mein bhejo — warna
+      // agli login par cloud se taaza data aate hi yeh purana hisaab mit jata tha.
+      (c.journal||[]).filter(j => j.ref === r.ref).forEach((j, n) => {
+        if(!j.id) j.id = r.ref + '-J' + n;
+        if(typeof queueRecord === 'function') queueRecord(c.id, 'journal', j);
+      });
     }
     save();
     toast(name + (bal>0 ? ' — purana hisaab ' + rs(bal) : '') + ' — mehfooz');
@@ -5696,7 +5702,7 @@ function applySetupPacket(client, packet){
    - Chowkidar har entry ke baad aur har 30 second poore khaate ko jaanchta hai.
    ========================================================================= */
 const AG = { hist: [], busy: false, watch: [], timer: null, pending: null };
-const AG_VER = 'AGENT-2026-11-04-d';
+const AG_VER = 'AGENT-2026-11-19-e';
 const AG_WINDOW = 10 * 60 * 1000;   // dohri entry: 10 minute
 
 function agNorm(s){ return String(s||'').toLowerCase().replace(/[^a-z0-9؀-ۿ]/g,''); }
