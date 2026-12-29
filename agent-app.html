@@ -3671,11 +3671,19 @@ const DB = {
   },
 
   async pullEntries(clientId, since){
-    let q = sb.from('hf_entries').select('id,kind,data,at').eq('client_id', clientId);
-    if(since) q = q.gt('at', since);
-    const { data, error } = await q.order('at',{ascending:true}).limit(5000);
-    if(error) throw new Error(error.message);
-    return data || [];
+    // Hisson mein kheencho — pehle 5,000 ki had thi, us ke baad ki entries chupke se reh jati thin.
+    // Khali hissa aane tak chalta hai, is liye server ki apni had chhoti ho to bhi kuch nahi chhoot-ta.
+    const PAGE = 1000, all = [], seen = new Set();
+    for(let from = 0; ; ){
+      let q = sb.from('hf_entries').select('id,kind,data,at').eq('client_id', clientId);
+      if(since) q = q.gt('at', since);
+      const { data, error } = await q.order('at',{ascending:true}).order('id',{ascending:true}).range(from, from + PAGE - 1);
+      if(error) throw new Error(error.message);
+      if(!data || !data.length) break;
+      data.forEach(r => { if(!seen.has(r.id)){ seen.add(r.id); all.push(r); } });
+      from += data.length;
+    }
+    return all;
   }
 };
 
@@ -5702,7 +5710,7 @@ function applySetupPacket(client, packet){
    - Chowkidar har entry ke baad aur har 30 second poore khaate ko jaanchta hai.
    ========================================================================= */
 const AG = { hist: [], busy: false, watch: [], timer: null, pending: null };
-const AG_VER = 'AGENT-2026-11-19-e';
+const AG_VER = 'AGENT-2026-12-29-f';
 const AG_WINDOW = 10 * 60 * 1000;   // dohri entry: 10 minute
 
 function agNorm(s){ return String(s||'').toLowerCase().replace(/[^a-z0-9؀-ۿ]/g,''); }
