@@ -2273,6 +2273,7 @@ const BLOB_FIELDS = ['name','lang','currency','icon','status','coreId','coreVers
                      'customers','suppliers','coa','expenseHeads','staffUsers',
                      'pairedDevices','seeded','seq',
                      'cashOverride','closedDays','openingPosted','openingCash',
+                     'menuMark',            // menu se hatayi/wapas dali cheezon ka nishan
                      'vehicles','loans'];   // Car Rental (E8) — gaRiyan aur loan catalog jaisi cheezein
 // Yeh badalte hain. Taale ke peeche.
 
@@ -3809,6 +3810,7 @@ async function bootCloud(){
     }else{
       // Cloud par maujood — sirf ISI account ka local data milao
       const merged = mera ? mergeBlob(blobOf(mera), cloud.data) : cloud.data;
+      if(mera) merge3Into(merged, readSyncBase(cid), blobOf(mera), cloud.data);
       c = Object.assign(freshClient(cid, cloud.data.name), merged);
       c.id = cid; c.rev = cloud.rev;
       applyCorePrint(c);
@@ -3867,6 +3869,7 @@ async function bootCloud(){
           if(Array.isArray(list) && !list.some(x => x.id === r.id)) list.push(r.data);
         });
         KINDS.forEach(k => apna[k].forEach(x => c[k].push(x)));
+        healParties(c);
 
         setSync('ok', rows.length + ' entries');
         save();
@@ -3926,15 +3929,106 @@ async function pushAll(){
 }
 
 
+/* ── DO PHONE, EK LOGIN ──────────────────────────────────────────────
+   Pehle har phone apni POORI fehrist cloud par likh deta tha — is liye
+   ek phone ka naya supplier doosra phone 20 second mein mita deta tha.
+   Ab teen-tarfa milan hai: pichhli milan ki halat (base), mera phone,
+   aur cloud. Usool:
+     - naam kabhi khud se nahi mit-ta, dono taraf ke jama hote hain
+     - jis ne waqai badla (misal rate) usi ki baat chalegi
+     - menu ki cheez sirf "Hata do" ke nishan (menuMark) se hat-ti hai  */
+const SYNC_LISTS = ['menu','customers','suppliers','expenseHeads'];
+const _lk = x => typeof x === 'string' ? x.trim() : String((x && x.name) || '').trim().toLowerCase();
+const _same = (a, b) => JSON.stringify(_norm(a)) === JSON.stringify(_norm(b));
+function syncBaseKey(id){ return 'hf_agent_syncbase_' + id; }
+function readSyncBase(id){ try{ return JSON.parse(localStorage.getItem(syncBaseKey(id)) || 'null') || {}; }catch(e){ return {}; } }
+function writeSyncBase(id, d){
+  const o = { name:d.name, moduleSettings:d.moduleSettings || {} };
+  SYNC_LISTS.forEach(l => o[l] = d[l] || []);
+  try{ localStorage.setItem(syncBaseKey(id), JSON.stringify(o)); }catch(e){}
+}
+function mergeMarks(a, b){            // + = hatayi, - = wapas dali; jo baad ka ho
+  const o = Object.assign({}, a || {});
+  Object.entries(b || {}).forEach(([k,v]) => { if(Math.abs(v) > Math.abs(o[k] || 0)) o[k] = v; });
+  return o;
+}
+function merge3List(base, mine, theirs, marks){
+  const B = new Map((base||[]).map(x => [_lk(x), x])), M = new Map((mine||[]).map(x => [_lk(x), x]));
+  const out = [], seen = new Set();
+  const add = (k, x) => { if(!k || seen.has(k) || (marks && marks[k] > 0)) return; seen.add(k); out.push(x); };
+  (theirs||[]).forEach(t => {
+    const k = _lk(t), m = M.get(k);
+    if(m === undefined) return add(k, t);
+    // mere phone par badla nahi gaya → cloud wala; warna mera
+    add(k, (B.has(k) && _same(m, B.get(k))) ? t : m);
+  });
+  (mine||[]).forEach(m => add(_lk(m), m));
+  return out;
+}
+function merge3Obj(base, mine, theirs){
+  const o = Object.assign({}, theirs || {});
+  Object.keys(mine || {}).forEach(k => {
+    if(!(k in o) || !base || !_same(mine[k], base[k])) o[k] = mine[k];
+  });
+  return o;
+}
+/* Milan ka nateeja `d` mein: lists + naam + settings */
+function merge3Into(d, base, mine, theirs){
+  d.menuMark = mergeMarks(theirs.menuMark, mine.menuMark);
+  SYNC_LISTS.forEach(l => d[l] = merge3List(base[l], mine[l], theirs[l], l === 'menu' ? d.menuMark : null));
+  d.moduleSettings = merge3Obj(base.moduleSettings, mine.moduleSettings, theirs.moduleSettings);
+  d.name = (theirs.name && base.name !== undefined && mine.name === base.name) ? theirs.name : mine.name;
+  return d;
+}
+/* Doosre phone ka maal is phone par bhi. Is dauran likhi gayi entry mehfooz:
+   `snap` woh halat hai jo cloud ko bheji thi, c ab us se aage ho sakta hai.
+   Purane object wahi rehte hain — khuli hui edit sheet na toote. */
+function applySynced(snap, done){
+  const r = merge3Into({}, snap, c, done);
+  let badla = false;
+  SYNC_LISTS.forEach(l => {
+    if(_same(c[l], r[l])) return;
+    badla = true;
+    const old = new Map((c[l]||[]).map(x => [_lk(x), x]));
+    c[l] = r[l].map(x => {
+      const o = old.get(_lk(x));
+      if(typeof x === 'string') return x;
+      return o ? Object.assign(o, x) : deepCopy(x);
+    });
+  });
+  if(!_same(c.menuMark, r.menuMark)){ c.menuMark = r.menuMark; badla = true; }
+  if(c.name !== r.name){ c.name = r.name; badla = true; }
+  if(!_same(c.moduleSettings, r.moduleSettings)){
+    c.moduleSettings = r.moduleSettings; badla = true;
+    try{ ui = openClient(c); }catch(e){}
+  }
+  if(badla){ try{ localStorage.setItem(KEY, JSON.stringify(c)); }catch(e){} }
+  return badla;
+}
+/* Purana hisaab darj hai magar naam fehrist mein nahi → naam wapas dalo */
+function healParties(client){
+  let n = 0;
+  (client.journal||[]).forEach(j => {
+    const m = /^OPENING-(customer|supplier)-/.exec(j.ref || '');
+    if(!m || !j.party) return;
+    const l = m[1] === 'customer' ? 'customers' : 'suppliers';
+    client[l] = client[l] || [];
+    if(client[l].some(x => _lk(x) === _lk({ name:j.party }))) return;
+    client[l].push({ name:j.party, phone:'', balance:0 }); n++;
+  });
+  return n;
+}
+
 async function pushBlob(){
   for(let i=0; i<3; i++){
-    const cur = await DB.readBlob(c.id);
+    const id = c.id;
+    const cur = await DB.readBlob(id);
+    if(!c || c.id !== id) return false;
     const mine = blobOf(c);
     const next = cur.data ? mergeBlob(mine, cur.data) : mine;
     // apni tabdeeliyan cloud wale par
-    Object.assign(next, { menu:mine.menu, customers:mine.customers,
-      suppliers:mine.suppliers, expenseHeads:mine.expenseHeads,
-      moduleSettings:mine.moduleSettings, name:mine.name,
+    if(cur.data) merge3Into(next, readSyncBase(id), mine, cur.data);
+    Object.assign(next, {
       vehicles:mine.vehicles, loans:mine.loans,   // Car Rental (E8) — jaisa menu/customers
       cashOverride: Object.assign({}, (cur.data||{}).cashOverride, mine.cashOverride),
       closedDays: mergeByKey((cur.data||{}).closedDays, mine.closedDays, 'date') });
@@ -3942,9 +4036,12 @@ async function pushBlob(){
     // record dobara likha jata tha — ek din mein rev 31 tak pahunch gayi,
     // jabke asal tabdeeli do-teen thi. Fazool trafik, aur har fazool likhai
     // doosre device se takraav ka mauqa.)
-    if(cur.data && sameData(next, cur.data)){ c.rev = cur.rev; return true; }
-    const r = await DB.writeBlobIfRev(c.id, next, cur.rev);
-    if(r.ok){ c.rev = r.rev; return true; }
+    if(cur.data && sameData(next, cur.data)){
+      c.rev = cur.rev; applySynced(mine, next); writeSyncBase(id, next); return true;
+    }
+    const r = await DB.writeBlobIfRev(id, next, cur.rev);
+    if(!c || c.id !== id) return false;
+    if(r.ok){ c.rev = r.rev; applySynced(mine, next); writeSyncBase(id, next); return true; }
     // kisi aur ne beech mein likha — dobara parh kar milao
   }
   return false;
@@ -5351,6 +5448,9 @@ function saveItem(){
   const clash = (c.menu||[]).find(m => m.name.toLowerCase()===nm.toLowerCase() && m!==editItem);
   if(clash){ toast('Yeh naam pehle se hai'); return; }
 
+  c.menuMark = c.menuMark || {};
+  if(editItem && _lk(editItem) !== _lk({name:nm})) c.menuMark[_lk(editItem)] = Date.now();   // purana naam hata
+  if(c.menuMark[_lk({name:nm})] > 0) c.menuMark[_lk({name:nm})] = -Date.now();               // wapas dali
   if(editItem){ editItem.name = nm; editItem.price = pr; }
   else        { c.menu.push({name:nm, price:pr}); }
   save(); closeItemSheet(); drawMenuList();
@@ -5361,6 +5461,7 @@ function deleteItem(){
   if(!editItem) return;
   // Purane orders ko haath nahi lagta — woh apni qeemat apne andar rakhte hain
   c.menu = c.menu.filter(m => m !== editItem);
+  c.menuMark = c.menuMark || {}; c.menuMark[_lk(editItem)] = Date.now();   // doosre phone ko bhi pata chale
   save(); closeItemSheet(); drawMenuList();
   toast('Hata di — purane orders waise hi rahenge');
 }
@@ -5710,7 +5811,7 @@ function applySetupPacket(client, packet){
    - Chowkidar har entry ke baad aur har 30 second poore khaate ko jaanchta hai.
    ========================================================================= */
 const AG = { hist: [], busy: false, watch: [], timer: null, pending: null };
-const AG_VER = 'AGENT-2026-12-29-f';
+const AG_VER = 'AGENT-2026-12-29-g';
 const AG_WINDOW = 10 * 60 * 1000;   // dohri entry: 10 minute
 
 function agNorm(s){ return String(s||'').toLowerCase().replace(/[^a-z0-9؀-ۿ]/g,''); }
@@ -6130,7 +6231,7 @@ async function agPracticeCheck(){
 async function agPracticeWipe(why){
   // 1. phone
   AG_TX.forEach(k => { if(Array.isArray(c[k])) c[k] = []; });
-  c.closedDays = []; c.cashOverride = {}; c.openingPosted = false; delete c.openingCash;
+  c.closedDays = []; c.cashOverride = {}; c.openingPosted = false; delete c.openingCash; c.menuMark = {};
   try{
     const base = JSON.parse(localStorage.getItem(agBaseKey()) || 'null');
     if(base){ ['menu','customers','suppliers','expenseHeads'].forEach(k => { if(Array.isArray(base[k])) c[k] = base[k]; }); }
